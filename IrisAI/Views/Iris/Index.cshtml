@@ -1,0 +1,135 @@
+<div class="row justify-content-center">
+    <div class="col-md-6 col-lg-5">
+        <div class="card shadow-sm">
+            <div class="card-header bg-primary text-white py-2">
+                <h5 class="mb-0 text-center">Iris Classification</h5>
+            </div>
+            <div class="card-body">
+                <form id="irisForm" class="needs-validation" novalidate>
+                    <div class="row g-2 mb-2">
+                        <label class="col-12 col-form-label-sm">Sepal Length (cm)</label>
+                        <div class="col-12">
+                            <input type="number" class="form-control form-control-sm" id="sepalLength" min="4" max="8" step="0.1" value="5.0" required>
+                        </div>
+                    </div>
+                    <div class="row g-2 mb-2">
+                        <label class="col-12 col-form-label-sm">Sepal Width (cm)</label>
+                        <div class="col-12">
+                            <input type="number" class="form-control form-control-sm" id="sepalWidth" min="2" max="4.5" step="0.1" value="3.5" required>
+                        </div>
+                    </div>
+                    <div class="row g-2 mb-2">
+                        <label class="col-12 col-form-label-sm">Petal Length (cm)</label>
+                        <div class="col-12">
+                            <input type="number" class="form-control form-control-sm" id="petalLength" min="1" max="7" step="0.1" value="4.0" required>
+                        </div>
+                    </div>
+                    <div class="row g-2 mb-3">
+                        <label class="col-12 col-form-label-sm">Petal Width (cm)</label>
+                        <div class="col-12">
+                            <input type="number" class="form-control form-control-sm" id="petalWidth" min="0.1" max="2.5" step="0.1" value="1.2" required>
+                        </div>
+                    </div>
+                    <div class="d-grid">
+                        <button type="submit" class="btn btn-primary btn-sm" id="predictBtn">Predict</button>
+                    </div>
+                </form>
+
+                <div id="loading" class="text-center py-3" style="display: none;">
+                    <div class="spinner-border spinner-border-sm text-primary"></div>
+                </div>
+
+                <div id="result" class="mt-3" style="display: none;">
+                    <hr>
+                    <h6 class="mb-2">Result: <strong id="species"></strong> (<span id="confidence"></span>)</h6>
+                    <div class="mb-1">
+                        <small>Setosa</small>
+                        <div class="progress" style="height: 8px;">
+                            <div id="setosa-bar" class="progress-bar bg-success" role="progressbar"></div>
+                        </div>
+                    </div>
+                    <div class="mb-1">
+                        <small>Versicolor</small>
+                        <div class="progress" style="height: 8px;">
+                            <div id="versicolor-bar" class="progress-bar bg-info" role="progressbar"></div>
+                        </div>
+                    </div>
+                    <div class="mb-2">
+                        <small>Virginica</small>
+                        <div class="progress" style="height: 8px;">
+                            <div id="virginica-bar" class="progress-bar bg-warning" role="progressbar"></div>
+                        </div>
+                    </div>
+                </div>
+
+                <div id="error" class="alert alert-danger py-2 mb-0" style="display: none;" role="alert">
+                    <small id="errorMessage"></small>
+                </div>
+            </div>
+        </div>
+    </div>
+</div>
+
+<script>
+    document.getElementById('irisForm').addEventListener('submit', async function(e) {
+        e.preventDefault();
+        e.stopPropagation();
+
+        if (!this.checkValidity()) {
+            this.classList.add('was-validated');
+            return;
+        }
+
+        const btn = document.getElementById('predictBtn');
+        const loading = document.getElementById('loading');
+        const result = document.getElementById('result');
+        const error = document.getElementById('error');
+
+        btn.disabled = true;
+        loading.style.display = 'block';
+        result.style.display = 'none';
+        error.style.display = 'none';
+
+        try {
+            const requestData = {
+                SepalLength: parseFloat(document.getElementById('sepalLength').value),
+                SepalWidth: parseFloat(document.getElementById('sepalWidth').value),
+                PetalLength: parseFloat(document.getElementById('petalLength').value),
+                PetalWidth: parseFloat(document.getElementById('petalWidth').value)
+            };
+
+            const response = await fetch('/iris/predict', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify(requestData)
+            });
+
+            const data = await response.json();
+
+            if (data.success && data.value) {
+                const probs = data.value.probabilities;
+                const speciesName = data.value.predicted_species;
+                const maxProb = Math.max(...probs);
+
+                document.getElementById('species').textContent = speciesName.charAt(0).toUpperCase() + speciesName.slice(1);
+                document.getElementById('confidence').textContent = (maxProb * 100).toFixed(1) + '%';
+
+                document.getElementById('setosa-bar').style.width = (probs[0] * 100) + '%';
+                document.getElementById('versicolor-bar').style.width = (probs[1] * 100) + '%';
+                document.getElementById('virginica-bar').style.width = (probs[2] * 100) + '%';
+
+                result.style.display = 'block';
+            } else {
+                const errorMsg = data.message || (data.errors ? data.errors.join(', ') : 'Unknown error');
+                document.getElementById('errorMessage').textContent = errorMsg;
+                error.style.display = 'block';
+            }
+        } catch (err) {
+            document.getElementById('errorMessage').textContent = err.message;
+            error.style.display = 'block';
+        } finally {
+            btn.disabled = false;
+            loading.style.display = 'none';
+        }
+    });
+</script>
