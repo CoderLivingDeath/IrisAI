@@ -5,6 +5,7 @@ using System.Diagnostics;
 using System.Net.WebSockets;
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using Microsoft.AspNetCore.Hosting;
 
 namespace IrisAI.Controllers
 {
@@ -95,9 +96,9 @@ namespace IrisAI.Controllers
 
     public class IrisAIService : IDisposable
     {
-        private const string BasePath = @"D:\repos\IrisAI\IrisAI\bin\Debug\net10.0\model";
-        private const string PythonScriptPath = @"D:\repos\IrisAI\IrisAI\bin\Debug\net10.0\model\main.py";
-        private const string ModelPath = @"D:\repos\IrisAI\IrisAI\bin\Debug\net10.0\model\model_weights.csv";
+        private readonly string _modelPath;
+        private readonly string _pythonScriptPath;
+        private readonly string _basePath;
         private const string WebSocketUrl = "ws://localhost:8765";
 
         private readonly ILogger<IrisAIService> _logger;
@@ -106,10 +107,14 @@ namespace IrisAI.Controllers
         private readonly SemaphoreSlim _semaphore = new(1, 1);
         private bool _disposed;
 
-        public IrisAIService(ILogger<IrisAIService> logger)
+        public IrisAIService(ILogger<IrisAIService> logger, IWebHostEnvironment env)
         {
             _logger = logger;
+            _basePath = Path.Combine(env.ContentRootPath, "model");
+            _pythonScriptPath = Path.Combine(_basePath, "main.py");
+            _modelPath = Path.Combine(_basePath, "model_weights.csv");
             StartPythonServer();
+            Task.Delay(2000).Wait();
         }
 
         private void StartPythonServer()
@@ -121,8 +126,8 @@ namespace IrisAI.Controllers
                 var startInfo = new ProcessStartInfo
                 {
                     FileName = "python",
-                    Arguments = $"\"{PythonScriptPath}\" server --host localhost --port 8765 --model \"{ModelPath}\"",
-                    WorkingDirectory = BasePath,
+                    Arguments = $"\"{_pythonScriptPath}\" server --host localhost --port 8765 --model \"{_modelPath}\"",
+                    WorkingDirectory = _basePath,
                     UseShellExecute = false,
                     RedirectStandardOutput = true,
                     RedirectStandardError = true,
