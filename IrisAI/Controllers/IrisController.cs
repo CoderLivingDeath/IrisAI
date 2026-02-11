@@ -6,6 +6,9 @@ using System.Net.WebSockets;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using Microsoft.AspNetCore.Hosting;
+using System.Net.Sockets;
+using System.Net;
+using Microsoft.Extensions.Configuration;
 
 namespace IrisAI.Controllers
 {
@@ -96,10 +99,11 @@ namespace IrisAI.Controllers
 
     public class IrisAIService : IDisposable
     {
-        private readonly string _modelPath;
-        private readonly string _pythonScriptPath;
         private readonly string _basePath;
-        private const string WebSocketUrl = "ws://localhost:8765";
+        private readonly string _pythonScriptPath;
+        private readonly string _modelPath;
+        private readonly int _port;
+        private string WebSocketUrl => $"ws://localhost:{_port}";
 
         private readonly ILogger<IrisAIService> _logger;
         private Process? _pythonProcess;
@@ -107,26 +111,88 @@ namespace IrisAI.Controllers
         private readonly SemaphoreSlim _semaphore = new(1, 1);
         private bool _disposed;
 
-        public IrisAIService(ILogger<IrisAIService> logger, IWebHostEnvironment env)
+        public IrisAIService(ILogger<IrisAIService> logger, IConfiguration config, IWebHostEnvironment env)
         {
             _logger = logger;
-            _basePath = Path.Combine(env.ContentRootPath, "model");
+            _port = config.GetValue<int>("PythonServer:Port");
+            _basePath = config.GetValue<string>("PythonServer:ModelPath") ?? "model";
             _pythonScriptPath = Path.Combine(_basePath, "main.py");
             _modelPath = Path.Combine(_basePath, "model_weights.csv");
+            _logger.LogInformation("Python paths - Base: {Base}, Script: {Script}, Model: {Model}, Port: {Port}",
+                _basePath, _pythonScriptPath, _modelPath, _port);
             StartPythonServer();
-            Task.Delay(2000).Wait();
+            Task.Delay(3000).Wait();
+        }
+
+        public int? GetServerPid()
+        {
+            return _pythonProcess?.Id;
+        }
+
+        public bool TestConnection()
+        {
+            try
+            {
+                if (_pythonProcess == null || _pythonProcess.HasExited)
+                {
+                    _logger.LogWarning("Python server not running during connection test");
+                    return false;
+                }
+
+                _logger.LogDebug("Testing connection to {Url}...", WebSocketUrl);
+
+                using var ws = new ClientWebSocket();
+                var cts = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+                var connectTask = ws.ConnectAsync(new Uri(WebSocketUrl), cts.Token);
+
+                if (!connectTask.Wait(TimeSpan.FromSeconds(5)))
+                {
+                    _logger.LogWarning("Connection timeout to {Url}", WebSocketUrl);
+                    return false;
+                }
+
+                _logger.LogDebug("WebSocket state: {State}", ws.State);
+
+                if (ws.State == WebSocketState.Open)
+                {
+                    ws.CloseAsync(WebSocketCloseStatus.NormalClosure, string.Empty, CancellationToken.None).Wait();
+                    _logger.LogDebug("Connection test successful");
+                    return true;
+                }
+
+                _logger.LogWarning("Connection test failed, state: {State}", ws.State);
+                return false;
+            }
+            catch (Exception ex)
+            {
+                _logger.LogWarning(ex, "Connection test failed to {Url}", WebSocketUrl);
+                return false;
+            }
         }
 
         private void StartPythonServer()
         {
             try
             {
+                _logger.LogInformation("Checking for existing Python servers...");
+
+                for (int i = 0; i < 3; i++)
+                {
+                    KillExistingServers();
+                    if (!IsPortInUse(_port)) break;
+                    _logger.LogInformation("Port {Port} still in use, waiting...", _port);
+                    Task.Delay(1000).Wait();
+                }
+
                 _logger.LogInformation("Starting Python IrisAI server...");
+
+                var pythonPath = FindPythonExecutable();
+                _logger.LogInformation("Using Python: {Path}", pythonPath);
 
                 var startInfo = new ProcessStartInfo
                 {
-                    FileName = "python",
-                    Arguments = $"\"{_pythonScriptPath}\" server --host localhost --port 8765 --model \"{_modelPath}\"",
+                    FileName = pythonPath,
+                    Arguments = $"\"{_pythonScriptPath}\" server --host localhost --port {_port} --model \"{_modelPath}\"",
                     WorkingDirectory = _basePath,
                     UseShellExecute = false,
                     RedirectStandardOutput = true,
@@ -139,13 +205,13 @@ namespace IrisAI.Controllers
                 _pythonProcess.OutputDataReceived += (sender, args) =>
                 {
                     if (!string.IsNullOrEmpty(args.Data))
-                        _logger.LogDebug("[Python] {Message}", args.Data);
+                        _logger.LogInformation("[Python] {Message}", args.Data);
                 };
 
                 _pythonProcess.ErrorDataReceived += (sender, args) =>
                 {
                     if (!string.IsNullOrEmpty(args.Data))
-                        _logger.LogDebug("[Python] {Message}", args.Data);
+                        _logger.LogWarning("[Python] {Message}", args.Data);
                 };
 
                 _pythonProcess.BeginOutputReadLine();
@@ -158,6 +224,98 @@ namespace IrisAI.Controllers
                 _logger.LogError(ex, "Failed to start Python IrisAI server");
                 throw;
             }
+        }
+
+        private bool IsPortInUse(int port)
+        {
+            try
+            {
+                var process = Process.GetProcessesByName("python");
+                return process.Length > 0;
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
+        private void KillExistingServers()
+        {
+            try
+            {
+                var currentPid = Environment.ProcessId;
+                var processes = Process.GetProcessesByName("python");
+
+                foreach (var process in processes)
+                {
+                    if (process.Id == currentPid) continue;
+
+                    try
+                    {
+                        _logger.LogInformation("Killing existing Python process PID {Pid}", process.Id);
+                        process.Kill();
+                        process.WaitForExit(2000);
+                    }
+                    catch
+                    {
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                _logger.LogWarning(ex, "Failed to kill existing Python processes");
+            }
+        }
+
+        private static string FindPythonExecutable()
+        {
+            var pythonCandidates = new[] { "python", "python3", "py" };
+
+            foreach (var python in pythonCandidates)
+            {
+                try
+                {
+                    var psi = new ProcessStartInfo
+                    {
+                        FileName = python,
+                        Arguments = "--version",
+                        UseShellExecute = false,
+                        RedirectStandardOutput = true,
+                        RedirectStandardError = true,
+                        CreateNoWindow = true
+                    };
+
+                    using var process = Process.Start(psi);
+                    process?.WaitForExit(2000);
+
+                    if (process?.ExitCode == 0)
+                        return python;
+                }
+                catch
+                {
+                    continue;
+                }
+            }
+
+            var pathEnv = Environment.GetEnvironmentVariable("PATH");
+            if (!string.IsNullOrEmpty(pathEnv))
+            {
+                foreach (var path in pathEnv.Split(Path.PathSeparator))
+                {
+                    foreach (var python in pythonCandidates)
+                    {
+                        var pythonPath = Path.Combine(path, python + ".exe");
+                        if (File.Exists(pythonPath))
+                            return pythonPath;
+
+                        pythonPath = Path.Combine(path, python);
+                        if (File.Exists(pythonPath))
+                            return pythonPath;
+                    }
+                }
+            }
+
+            return "python";
         }
 
         public async Task<Result<Prediction>> Predict(double sepalLength, double sepalWidth, double petalLength, double petalWidth)
